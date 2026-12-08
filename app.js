@@ -14,6 +14,8 @@ const bpmVal = document.getElementById('bpm-val');
 const isolateChk = document.getElementById('isolate-measures-chk');
 const isolateInput = document.getElementById('isolate-measures-input');
 const loopChk = document.getElementById('loop-chk');
+const songsListEl = document.getElementById('songs-list');
+const refreshSongsBtn = document.getElementById('refresh-songs-btn');
 
 let currentNotes = [];
 let availableParts = [];
@@ -372,176 +374,190 @@ function renderPartControls(parts) {
     });
 }
 
-function handleFile(file) {
+function applyAccompState(state, displayName) {
+    if (!state || !state.xml) {
+        throw new Error("No MusicXML content found in .accomp file.");
+    }
+
+    // Reset isolate UI before initial parse so all parts are discovered and controls rendered
+    if (isolateChk) isolateChk.checked = false;
+    if (isolateInput) {
+        isolateInput.value = '';
+        isolateInput.disabled = true;
+    }
+
+    parseXmlString(state.xml);
+
+    // Resolve part controls synchronously, including fallbacks for legacy part IDs & instrument names
+    const allSelects = Array.from(document.querySelectorAll('.part-instrument-select'));
+    const allExcludes = Array.from(document.querySelectorAll('.exclude-export-chk'));
+    const legacyInstrumentMap = {
+        'cello': 'synth_cello'
+    };
+
+    const findControl = (controls, savedId, idx, totalSaved) => {
+        if (!savedId && idx < controls.length) return controls[idx];
+        let match = controls.find(el => el.dataset.partId === savedId);
+        if (match) return match;
+        match = controls.find(el => el.dataset.partId === `${savedId}_S1` || el.dataset.partId.split('_S')[0] === savedId);
+        if (match) return match;
+        if (totalSaved === controls.length && idx < controls.length) {
+            return controls[idx];
+        }
+        return null;
+    };
+
+    if (Array.isArray(state.instruments)) {
+        state.instruments.forEach((inst, idx) => {
+            const select = findControl(allSelects, inst.id, idx, state.instruments.length);
+            if (select && inst.val) {
+                const mappedVal = legacyInstrumentMap[inst.val] || inst.val;
+                select.value = mappedVal;
+            }
+        });
+    }
+    if (Array.isArray(state.excludes)) {
+        state.excludes.forEach((exc, idx) => {
+            const chk = findControl(allExcludes, exc.id, idx, state.excludes.length);
+            if (chk) chk.checked = Boolean(exc.checked);
+        });
+    }
+    if (state.bpm !== undefined && state.bpm !== null && state.bpm !== '') {
+        const parsedBpm = parseFloat(state.bpm);
+        if (!isNaN(parsedBpm)) {
+            bpmSlider.value = parsedBpm;
+            bpmVal.textContent = parsedBpm;
+            if (window.Tone && Tone.Transport) Tone.Transport.bpm.value = parsedBpm;
+        }
+    }
+    if (loopChk && state.loop !== undefined) {
+        loopChk.checked = Boolean(state.loop);
+        if (window.Tone && Tone.Transport) Tone.Transport.loop = loopChk.checked;
+    }
+    if (isolateChk && state.isolate !== undefined) {
+        isolateChk.checked = Boolean(state.isolate);
+        if (isolateInput) isolateInput.disabled = !isolateChk.checked;
+    }
+    if (isolateInput && state.isolateText !== undefined) {
+        isolateInput.value = state.isolateText;
+    }
+
+    if (isolateChk && isolateChk.checked && isolateInput && isolateInput.value.trim() !== '' && globalXmlDoc) {
+        currentNotes = parseMusicXML(globalXmlDoc);
+    }
+
+    fileNameDisplay.style.display = 'inline-block';
+    fileNameDisplay.textContent = displayName;
+    updateStatus(`Share file loaded! Ready to play: ${currentNotes.length} notes across ${availableParts.length} parts.`, false);
+}
+
+function isZipBuffer(buffer) {
+    const bytes = new Uint8Array(buffer);
+    return bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4B; // "PK"
+}
+
+async function loadFromArrayBuffer(buffer, displayName) {
     if (isPlaying || (window.Tone && Tone.Transport && Tone.Transport.state !== 'stopped')) {
         stopPlaying(false);
     }
 
-    const name = file.name.toLowerCase();
-    if (!name.endsWith('.xml') && !name.endsWith('.musicxml') && !name.endsWith('.mxl') && !name.endsWith('.accomp')) {
-        updateStatus('Please upload a valid .xml, .musicxml, .mxl, or .accomp file.', true);
-        return;
-    }
-    
-    if (name.endsWith('.accomp')) {
-        const reader = new FileReader();
-        reader.onload = async (e) => {
-            try {
-                updateStatus('Loading shared file...', false);
-                if (typeof JSZip === 'undefined') {
-                    throw new Error("JSZip library is not loaded.");
-                }
-                const zip = await JSZip.loadAsync(e.target.result);
-                const stateFile = zip.file("state.json") || Object.values(zip.files).find(f => !f.dir && f.name.toLowerCase().endsWith("state.json"));
-                if (!stateFile) {
-                    throw new Error("state.json not found in .accomp archive.");
-                }
+    // Content-based detection so iPadOS/renamed files (.accomp, .zip, .xml, .txt, .mxl) all work reliably
+    if (isZipBuffer(buffer)) {
+        try {
+            updateStatus('Loading archive...', false);
+            if (typeof JSZip === 'undefined') {
+                throw new Error("JSZip library is not loaded.");
+            }
+            const zip = await JSZip.loadAsync(buffer);
+            const stateFile = zip.file("state.json") || Object.values(zip.files).find(f => !f.dir && f.name.toLowerCase().endsWith("state.json"));
+
+            if (stateFile) {
                 const stateStr = await stateFile.async("string");
                 const state = JSON.parse(stateStr);
-
-                if (!state.xml) {
-                    throw new Error("No MusicXML content found in .accomp file.");
-                }
-
-                // Reset isolate UI before initial parse so all parts are discovered and controls rendered
-                if (isolateChk) isolateChk.checked = false;
-                if (isolateInput) {
-                    isolateInput.value = '';
-                    isolateInput.disabled = true;
-                }
-                
-                parseXmlString(state.xml);
-
-                // Resolve part controls synchronously, including fallbacks for legacy part IDs & instrument names
-                const allSelects = Array.from(document.querySelectorAll('.part-instrument-select'));
-                const allExcludes = Array.from(document.querySelectorAll('.exclude-export-chk'));
-                const legacyInstrumentMap = {
-                    'cello': 'synth_cello'
-                };
-
-                const findControl = (controls, savedId, idx, totalSaved) => {
-                    if (!savedId && idx < controls.length) return controls[idx];
-                    let match = controls.find(el => el.dataset.partId === savedId);
-                    if (match) return match;
-                    match = controls.find(el => el.dataset.partId === `${savedId}_S1` || el.dataset.partId.split('_S')[0] === savedId);
-                    if (match) return match;
-                    if (totalSaved === controls.length && idx < controls.length) {
-                        return controls[idx];
-                    }
-                    return null;
-                };
-
-                if (Array.isArray(state.instruments)) {
-                    state.instruments.forEach((inst, idx) => {
-                        const select = findControl(allSelects, inst.id, idx, state.instruments.length);
-                        if (select && inst.val) {
-                            const mappedVal = legacyInstrumentMap[inst.val] || inst.val;
-                            select.value = mappedVal;
-                        }
-                    });
-                }
-                if (Array.isArray(state.excludes)) {
-                    state.excludes.forEach((exc, idx) => {
-                        const chk = findControl(allExcludes, exc.id, idx, state.excludes.length);
-                        if (chk) chk.checked = Boolean(exc.checked);
-                    });
-                }
-                if (state.bpm !== undefined && state.bpm !== null && state.bpm !== '') {
-                    const parsedBpm = parseFloat(state.bpm);
-                    if (!isNaN(parsedBpm)) {
-                        bpmSlider.value = parsedBpm;
-                        bpmVal.textContent = parsedBpm;
-                        if (window.Tone && Tone.Transport) Tone.Transport.bpm.value = parsedBpm;
-                    }
-                }
-                if (loopChk && state.loop !== undefined) {
-                    loopChk.checked = Boolean(state.loop);
-                    if (window.Tone && Tone.Transport) Tone.Transport.loop = loopChk.checked;
-                }
-                if (isolateChk && state.isolate !== undefined) {
-                    isolateChk.checked = Boolean(state.isolate);
-                    if (isolateInput) isolateInput.disabled = !isolateChk.checked;
-                }
-                if (isolateInput && state.isolateText !== undefined) {
-                    isolateInput.value = state.isolateText;
-                }
-                
-                if (isolateChk && isolateChk.checked && isolateInput && isolateInput.value.trim() !== '' && globalXmlDoc) {
-                    currentNotes = parseMusicXML(globalXmlDoc);
-                }
-                
-                fileNameDisplay.style.display = 'inline-block';
-                fileNameDisplay.textContent = file.name;
-                updateStatus(`Share file loaded! Ready to play: ${currentNotes.length} notes across ${availableParts.length} parts.`, false);
-            } catch (err) {
-                console.error(err);
-                updateStatus('Error loading .accomp file.', true);
+                applyAccompState(state, displayName);
+                return;
             }
-        };
-        reader.readAsArrayBuffer(file);
+
+            // Otherwise treat as a zipped MusicXML (.mxl)
+            fileNameDisplay.style.display = 'inline-block';
+            fileNameDisplay.textContent = displayName;
+            updateStatus('Parsing MusicXML archive...', false);
+
+            let xmlContent = null;
+            const filePaths = Object.keys(zip.files);
+            const containerPath = filePaths.find(p => p.toLowerCase() === "meta-inf/container.xml");
+
+            if (containerPath) {
+                const containerXml = await zip.file(containerPath).async("string");
+                const containerDoc = new DOMParser().parseFromString(containerXml, "text/xml");
+                const rootfile = containerDoc.querySelector("rootfile");
+                if (rootfile) {
+                    const fullPath = rootfile.getAttribute("full-path");
+                    const scorePath = filePaths.find(p => p === fullPath || p.toLowerCase() === fullPath.toLowerCase());
+                    if (scorePath) {
+                        xmlContent = await zip.file(scorePath).async("string");
+                    }
+                }
+            }
+
+            if (!xmlContent) {
+                for (const relativePath of filePaths) {
+                    if (relativePath.toLowerCase().endsWith('.xml') && !relativePath.toLowerCase().startsWith('meta-inf/')) {
+                        xmlContent = await zip.files[relativePath].async('string');
+                        break;
+                    }
+                }
+            }
+
+            if (!xmlContent) {
+                throw new Error("Could not find state.json or MusicXML inside the archive.");
+            }
+
+            parseXmlString(xmlContent);
+        } catch (err) {
+            console.error(err);
+            updateStatus('Error loading archive. Please upload a valid .accomp, .mxl, or MusicXML file.', true);
+        }
         return;
     }
-    
-    fileNameDisplay.style.display = 'inline-block';
-    fileNameDisplay.textContent = file.name;
-    updateStatus('Parsing MusicXML...', false);
-    
-    if (name.endsWith('.mxl')) {
-        const reader = new FileReader();
-        reader.onload = async (e) => {
-            try {
-                if (typeof JSZip === 'undefined') {
-                    throw new Error("JSZip library is not loaded.");
-                }
-                const zip = await JSZip.loadAsync(e.target.result);
-                
-                // .mxl files specify the main score file in META-INF/container.xml
-                let xmlContent = null;
-                const filePaths = Object.keys(zip.files);
-                const containerPath = filePaths.find(p => p.toLowerCase() === "meta-inf/container.xml");
-                
-                if (containerPath) {
-                    const containerXml = await zip.file(containerPath).async("string");
-                    const containerDoc = new DOMParser().parseFromString(containerXml, "text/xml");
-                    const rootfile = containerDoc.querySelector("rootfile");
-                    if (rootfile) {
-                        const fullPath = rootfile.getAttribute("full-path");
-                        // fullPath inside container might not exactly match case in zip.files
-                        const scorePath = filePaths.find(p => p === fullPath || p.toLowerCase() === fullPath.toLowerCase());
-                        if (scorePath) {
-                            xmlContent = await zip.file(scorePath).async("string");
-                        }
-                    }
-                }
-                
-                // Fallback if container.xml is missing or malformed: find the first .xml file
-                if (!xmlContent) {
-                    for (const relativePath of filePaths) {
-                        if (relativePath.toLowerCase().endsWith('.xml') && !relativePath.toLowerCase().startsWith('meta-inf/')) {
-                            xmlContent = await zip.files[relativePath].async('string');
-                            break;
-                        }
-                    }
-                }
-                
-                if (!xmlContent) {
-                    throw new Error("Could not find an XML file inside the MXL archive.");
-                }
-                
-                parseXmlString(xmlContent);
-            } catch (error) {
-                console.error(error);
-                updateStatus('Error parsing MXL file. Is it a valid zipped MusicXML?', true);
+
+    // Non-ZIP: decode as text and detect JSON (.accomp state) vs MusicXML
+    const text = new TextDecoder('utf-8').decode(buffer);
+    const trimmed = text.trimStart();
+
+    if (trimmed.startsWith('{')) {
+        try {
+            const state = JSON.parse(text);
+            if (state && state.xml) {
+                applyAccompState(state, displayName);
+                return;
             }
-        };
-        reader.readAsArrayBuffer(file);
-    } else {
-        const reader = new FileReader();
-        reader.onload = (e) => {
-            parseXmlString(e.target.result);
-        };
-        reader.readAsText(file);
+        } catch (e) {
+            // Fall through to XML parser error handling
+        }
     }
+
+    fileNameDisplay.style.display = 'inline-block';
+    fileNameDisplay.textContent = displayName;
+    updateStatus('Parsing MusicXML...', false);
+    parseXmlString(text);
+}
+
+function clearActiveSongHighlight() {
+    if (!songsListEl) return;
+    songsListEl.querySelectorAll('.song-link-btn.active').forEach(btn => btn.classList.remove('active'));
+}
+
+function handleFile(file) {
+    clearActiveSongHighlight();
+    const reader = new FileReader();
+    reader.onload = async (e) => {
+        await loadFromArrayBuffer(e.target.result, file.name);
+    };
+    reader.onerror = () => {
+        updateStatus('Could not read the selected file.', true);
+    };
+    reader.readAsArrayBuffer(file);
 }
 
 function parseXmlString(xmlString) {
@@ -1287,3 +1303,161 @@ document.getElementById('download-share-btn').addEventListener('click', async ()
     }, 1000);
     updateStatus('Share file downloaded successfully!', false);
 });
+
+// =========== Preconfigured Songs Library ===========
+
+function formatSongTitle(filePath) {
+    const base = decodeURIComponent(filePath.split('/').pop() || filePath);
+    return base.replace(/\.(accomp|musicxml|xml|mxl)$/i, '').replace(/[_-]+/g, ' ').trim();
+}
+
+function getSongExtension(filePath) {
+    const match = filePath.match(/\.([a-z0-9]+)$/i);
+    return match ? match[1].toLowerCase() : '';
+}
+
+function normalizeSongEntry(entry) {
+    if (typeof entry === 'string') {
+        const trimmed = entry.trim();
+        if (!trimmed) return null;
+        const url = /^(https?:\/\/|\/|songs\/)/i.test(trimmed) ? trimmed : `songs/${trimmed}`;
+        return {
+            title: formatSongTitle(trimmed),
+            url: url,
+            ext: getSongExtension(trimmed)
+        };
+    }
+    if (entry && typeof entry === 'object' && (entry.file || entry.url)) {
+        const rawPath = (entry.url || entry.file).trim();
+        if (!rawPath) return null;
+        const url = /^(https?:\/\/|\/|songs\/)/i.test(rawPath) ? rawPath : `songs/${rawPath}`;
+        return {
+            title: (entry.title && entry.title.trim()) || formatSongTitle(rawPath),
+            url: url,
+            ext: getSongExtension(rawPath)
+        };
+    }
+    return null;
+}
+
+async function discoverSongsFromDirectory() {
+    try {
+        const res = await fetch(`songs/?t=${Date.now()}`, { cache: 'no-store' });
+        if (!res.ok) return [];
+        const contentType = res.headers.get('content-type') || '';
+        if (!contentType.includes('text/html')) return [];
+        const html = await res.text();
+        const doc = new DOMParser().parseFromString(html, 'text/html');
+        const links = Array.from(doc.querySelectorAll('a[href]'));
+        const seen = new Set();
+        const discovered = [];
+        for (const a of links) {
+            const href = a.getAttribute('href') || '';
+            const cleanHref = href.split('?')[0].split('#')[0];
+            if (!/\.(accomp|musicxml|xml|mxl)$/i.test(cleanHref)) continue;
+            const fileName = cleanHref.split('/').pop();
+            if (!fileName || seen.has(fileName)) continue;
+            seen.add(fileName);
+            const normalized = normalizeSongEntry(fileName);
+            if (normalized) discovered.push(normalized);
+        }
+        return discovered;
+    } catch (e) {
+        return [];
+    }
+}
+
+async function loadRemoteSong(song, buttonEl = null) {
+    try {
+        clearActiveSongHighlight();
+        if (buttonEl) buttonEl.classList.add('active');
+        updateStatus(`Loading "${song.title}"...`, false);
+        const separator = song.url.includes('?') ? '&' : '?';
+        const res = await fetch(`${song.url}${separator}t=${Date.now()}`, { cache: 'no-store' });
+        if (!res.ok) {
+            throw new Error(`HTTP ${res.status}`);
+        }
+        const buffer = await res.arrayBuffer();
+        const fileName = decodeURIComponent(song.url.split('/').pop() || song.title);
+        await loadFromArrayBuffer(buffer, fileName);
+    } catch (err) {
+        console.error('Failed to load preconfigured song:', err);
+        if (buttonEl) buttonEl.classList.remove('active');
+        updateStatus(`Could not load "${song.title}". Make sure the file is uploaded to the songs/ folder.`, true);
+    }
+}
+
+async function loadPreconfiguredSongs() {
+    if (!songsListEl) return;
+    songsListEl.innerHTML = '<div class="songs-empty">Loading song list...</div>';
+
+    let songs = [];
+    try {
+        const res = await fetch(`songs/songs.json?t=${Date.now()}`, { cache: 'no-store' });
+        if (res.ok) {
+            const data = await res.json();
+            const rawList = Array.isArray(data) ? data : (Array.isArray(data.songs) ? data.songs : []);
+            songs = rawList.map(normalizeSongEntry).filter(Boolean);
+        }
+    } catch (e) {
+        console.warn('Could not fetch songs/songs.json:', e);
+    }
+
+    // Fallback: if songs.json is empty/missing and the host serves directory listings, discover files automatically
+    if (songs.length === 0) {
+        songs = await discoverSongsFromDirectory();
+    }
+
+    songsListEl.innerHTML = '';
+
+    if (songs.length === 0) {
+        songsListEl.innerHTML = `
+            <div class="songs-empty">
+                No preconfigured songs yet.<br><br>
+                Upload <code>.accomp</code> files into the <code>songs/</code> folder and add their filenames to <code>songs/songs.json</code>.
+            </div>
+        `;
+        return;
+    }
+
+    songs.forEach((song) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'song-link-btn';
+        btn.title = song.title;
+
+        const titleSpan = document.createElement('span');
+        titleSpan.className = 'song-link-title';
+        titleSpan.textContent = song.title;
+        btn.appendChild(titleSpan);
+
+        if (song.ext) {
+            const badge = document.createElement('span');
+            badge.className = 'song-link-badge';
+            badge.textContent = song.ext;
+            btn.appendChild(badge);
+        }
+
+        btn.addEventListener('click', () => loadRemoteSong(song, btn));
+        songsListEl.appendChild(btn);
+    });
+}
+
+if (refreshSongsBtn) {
+    refreshSongsBtn.addEventListener('click', () => {
+        loadPreconfiguredSongs();
+    });
+}
+
+// Load preconfigured song list on startup and honor optional ?song=... URL param
+(async () => {
+    await loadPreconfiguredSongs();
+    const params = new URLSearchParams(window.location.search);
+    const requestedSong = params.get('song');
+    if (requestedSong) {
+        const entry = normalizeSongEntry(requestedSong);
+        if (entry) {
+            await loadRemoteSong(entry);
+        }
+    }
+})();
