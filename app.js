@@ -373,7 +373,9 @@ function renderPartControls(parts) {
 }
 
 function handleFile(file) {
-    if (isPlaying) stopPlaying(false);
+    if (isPlaying || (window.Tone && Tone.Transport && Tone.Transport.state !== 'stopped')) {
+        stopPlaying(false);
+    }
 
     const name = file.name.toLowerCase();
     if (!name.endsWith('.xml') && !name.endsWith('.musicxml') && !name.endsWith('.mxl') && !name.endsWith('.accomp')) {
@@ -386,46 +388,91 @@ function handleFile(file) {
         reader.onload = async (e) => {
             try {
                 updateStatus('Loading shared file...', false);
+                if (typeof JSZip === 'undefined') {
+                    throw new Error("JSZip library is not loaded.");
+                }
                 const zip = await JSZip.loadAsync(e.target.result);
-                const stateStr = await zip.file("state.json").async("string");
+                const stateFile = zip.file("state.json") || Object.values(zip.files).find(f => !f.dir && f.name.toLowerCase().endsWith("state.json"));
+                if (!stateFile) {
+                    throw new Error("state.json not found in .accomp archive.");
+                }
+                const stateStr = await stateFile.async("string");
                 const state = JSON.parse(stateStr);
+
+                if (!state.xml) {
+                    throw new Error("No MusicXML content found in .accomp file.");
+                }
+
+                // Reset isolate UI before initial parse so all parts are discovered and controls rendered
+                if (isolateChk) isolateChk.checked = false;
+                if (isolateInput) {
+                    isolateInput.value = '';
+                    isolateInput.disabled = true;
+                }
                 
                 parseXmlString(state.xml);
+
+                // Resolve part controls synchronously, including fallbacks for legacy part IDs & instrument names
+                const allSelects = Array.from(document.querySelectorAll('.part-instrument-select'));
+                const allExcludes = Array.from(document.querySelectorAll('.exclude-export-chk'));
+                const legacyInstrumentMap = {
+                    'cello': 'synth_cello'
+                };
+
+                const findControl = (controls, savedId, idx, totalSaved) => {
+                    if (!savedId && idx < controls.length) return controls[idx];
+                    let match = controls.find(el => el.dataset.partId === savedId);
+                    if (match) return match;
+                    match = controls.find(el => el.dataset.partId === `${savedId}_S1` || el.dataset.partId.split('_S')[0] === savedId);
+                    if (match) return match;
+                    if (totalSaved === controls.length && idx < controls.length) {
+                        return controls[idx];
+                    }
+                    return null;
+                };
+
+                if (Array.isArray(state.instruments)) {
+                    state.instruments.forEach((inst, idx) => {
+                        const select = findControl(allSelects, inst.id, idx, state.instruments.length);
+                        if (select && inst.val) {
+                            const mappedVal = legacyInstrumentMap[inst.val] || inst.val;
+                            select.value = mappedVal;
+                        }
+                    });
+                }
+                if (Array.isArray(state.excludes)) {
+                    state.excludes.forEach((exc, idx) => {
+                        const chk = findControl(allExcludes, exc.id, idx, state.excludes.length);
+                        if (chk) chk.checked = Boolean(exc.checked);
+                    });
+                }
+                if (state.bpm !== undefined && state.bpm !== null && state.bpm !== '') {
+                    const parsedBpm = parseFloat(state.bpm);
+                    if (!isNaN(parsedBpm)) {
+                        bpmSlider.value = parsedBpm;
+                        bpmVal.textContent = parsedBpm;
+                        if (window.Tone && Tone.Transport) Tone.Transport.bpm.value = parsedBpm;
+                    }
+                }
+                if (loopChk && state.loop !== undefined) {
+                    loopChk.checked = Boolean(state.loop);
+                    if (window.Tone && Tone.Transport) Tone.Transport.loop = loopChk.checked;
+                }
+                if (isolateChk && state.isolate !== undefined) {
+                    isolateChk.checked = Boolean(state.isolate);
+                    if (isolateInput) isolateInput.disabled = !isolateChk.checked;
+                }
+                if (isolateInput && state.isolateText !== undefined) {
+                    isolateInput.value = state.isolateText;
+                }
                 
-                setTimeout(() => {
-                    if (state.instruments) {
-                        state.instruments.forEach(inst => {
-                            const select = document.querySelector(`.part-instrument-select[data-part-id="${inst.id}"]`);
-                            if (select) select.value = inst.val;
-                        });
-                    }
-                    if (state.excludes) {
-                        state.excludes.forEach(exc => {
-                            const chk = document.querySelector(`.exclude-export-chk[data-part-id="${exc.id}"]`);
-                            if (chk) chk.checked = exc.checked;
-                        });
-                    }
-                    if (state.bpm) {
-                        bpmSlider.value = state.bpm;
-                        bpmVal.textContent = state.bpm;
-                        if (window.Tone && Tone.Transport) Tone.Transport.bpm.value = state.bpm;
-                    }
-                    if (loopChk && state.loop !== undefined) loopChk.checked = state.loop;
-                    if (isolateChk && state.isolate !== undefined) {
-                        isolateChk.checked = state.isolate;
-                        isolateInput.disabled = !state.isolate;
-                    }
-                    if (isolateInput && state.isolateText !== undefined) isolateInput.value = state.isolateText;
-                    
-                    if (isolateChk && isolateChk.checked && globalXmlDoc) {
-                        currentNotes = parseMusicXML(globalXmlDoc);
-                        updateStatus(`Ready to play: ${currentNotes.length} notes across ${availableParts.length} parts.`, false);
-                    }
-                }, 200);
+                if (isolateChk && isolateChk.checked && isolateInput && isolateInput.value.trim() !== '' && globalXmlDoc) {
+                    currentNotes = parseMusicXML(globalXmlDoc);
+                }
                 
                 fileNameDisplay.style.display = 'inline-block';
                 fileNameDisplay.textContent = file.name;
-                updateStatus('Share file loaded successfully!', false);
+                updateStatus(`Share file loaded! Ready to play: ${currentNotes.length} notes across ${availableParts.length} parts.`, false);
             } catch (err) {
                 console.error(err);
                 updateStatus('Error loading .accomp file.', true);
@@ -1195,10 +1242,15 @@ document.getElementById('download-xml-btn').addEventListener('click', () => {
     const blob = new Blob([rawXmlContent], {type: "text/xml"});
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
+    a.style.display = 'none';
     a.href = url;
     a.download = "music.xml";
+    document.body.appendChild(a);
     a.click();
-    URL.revokeObjectURL(url);
+    setTimeout(() => {
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+    }, 1000);
 });
 
 document.getElementById('download-share-btn').addEventListener('click', async () => {
@@ -1222,11 +1274,16 @@ document.getElementById('download-share-btn').addEventListener('click', async ()
     
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
+    a.style.display = 'none';
     a.href = url;
-    let safeName = fileNameDisplay.textContent.replace('.musicxml', '').replace('.xml', '').replace('.mxl', '');
-    if (safeName === "No file selected") safeName = "SharedSong";
+    let safeName = fileNameDisplay.textContent.replace(/\.(musicxml|xml|mxl|accomp)$/i, '');
+    if (!safeName || safeName === "No file selected") safeName = "SharedSong";
     a.download = `${safeName}.accomp`;
+    document.body.appendChild(a);
     a.click();
-    URL.revokeObjectURL(url);
+    setTimeout(() => {
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+    }, 1000);
     updateStatus('Share file downloaded successfully!', false);
 });
