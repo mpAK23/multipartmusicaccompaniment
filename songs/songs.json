@@ -1,11 +1,68 @@
 {
   "songs": [
-    "Songs_and_Dances_Koch.accomp",
-    { "title": "Bach Minuet (Slow Practice)", "file": "bach_minuet.accomp" }
+    {
+      "title": "Angels We Have Heard on High",
+      "file": "AngelsWeHaveHeardonHigh.accomp"
+    },
+    {
+      "title": "As Lately We Watched",
+      "file": "AsLatelyWeWatched.accomp"
+    },
+    {
+      "title": "Bring a Torch, Jeannette, Isabella",
+      "file": "BringATorchJeannettIsabella.accomp"
+    },
+    {
+      "title": "Deck the Hall",
+      "file": "DecktheHall.accomp"
+    },
+    {
+      "title": "God Rest Ye Merry Gentlemen",
+      "file": "GodRestYeMerryGentlement.accomp"
+    },
+    {
+      "title": "Hark! The Herald Angels Sing",
+      "file": "HarkTheHeraldAngelsSing.accomp"
+    },
+    {
+      "title": "He Is Born",
+      "file": "HeIsBorn.accomp"
+    },
+    {
+      "title": "Il est né",
+      "file": "Ils-est-ne.accomp"
+    },
+    {
+      "title": "It Came Upon a Midnight Clear",
+      "file": "ItCameUponAMidnightClear.accomp"
+    },
+    {
+      "title": "Lanzen and Sprigen",
+      "file": "LanzenandSprigen.accomp"
+    },
+    {
+      "title": "Silent Night (v2)",
+      "file": "SilentNightv2.accomp"
+    },
+    {
+      "title": "The Cherry Tree Carol",
+      "file": "The-Cherry-Tree-Carol.accomp"
+    },
+    {
+      "title": "The Coventry Carol",
+      "file": "TheCoventryCarol.accomp"
+    },
+    {
+      "title": "The First Noel",
+      "file": "TheFirstNoel.accomp"
+    },
+    {
+      "title": "Wassail Song",
+      "file": "WassailSong.accomp"
+    },
+    {
+      "title": "We Wish You a Merry Christmas",
+      "file": "WeWishYouaMerryChristmas.accomp"
+    }
   ]
 }
-
-  
-
-  
-Open the app 
